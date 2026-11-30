@@ -322,3 +322,97 @@ def plot_cells_xz(cell_ids, config, merged_df, color_dict, figsize=None,
     )
     return fig, ax
 
+
+
+def plot_grouped_skeletons(groups, config, cell_meta, color_dict, figsize=None,
+                           linewidth=0.65, scale=True):
+    """Plot each group's XY and XZ morphologies in a compact block."""
+    from matplotlib.collections import LineCollection
+
+    id_col = 'cell_id' if 'cell_id' in cell_meta else 'cell'
+    meta = cell_meta.drop_duplicates(id_col).copy()
+    meta[id_col] = meta[id_col].astype(str)
+    types = dict(zip(meta[id_col], meta['celltype_final']))
+    soma_z = dict(zip(meta[id_col], pd.to_numeric(meta['soma_z'], errors='coerce')))
+    grouped_cells = {}
+
+    for group, ids in groups.items():
+        group_cells = []
+        for cell_id in ids:
+            cell_id = str(cell_id)
+            cell_type = types[cell_id]
+            color = color_dict[cell_type]
+            if pd.isna(soma_z[cell_id]):
+                raise ValueError(f'Cell {cell_id} has no valid soma_z in cell_meta')
+            skeleton = get_full_skeleton_by_cell_id(cell_id, config)
+            xyz = skeleton['features']
+            valid = np.isfinite(xyz[:, :3]).all(axis=1)
+            nodes = np.flatnonzero(valid)
+            xyz = xyz[valid].copy()
+            xyz[:, :2] -= xyz[:, :2].mean(axis=0)
+            xyz[:, 2] += soma_z[cell_id]
+            edges = [(node, neighbor) for node, adjacent in skeleton['neighbors'].items()
+                     if node in nodes for neighbor in adjacent
+                     if neighbor > node and neighbor in nodes]
+            remap = {node: i for i, node in enumerate(nodes)}
+            edges = [(remap[a], remap[b]) for a, b in edges]
+            group_cells.append((xyz, edges, color, soma_z[cell_id]))
+        if group_cells:
+            grouped_cells[str(group)] = group_cells
+
+    if not grouped_cells:
+        raise ValueError('groups must contain at least one cell ID')
+    if figsize is None:
+        ncols = max(map(len, grouped_cells.values()))
+        figsize = (min(10, max(3, 2.5 * ncols)),
+                   min(10, max(2.5, 2.5 * len(grouped_cells))))
+    else:
+        figsize = (min(figsize[0], 10), min(figsize[1], 10))
+    ncols = max(map(len, grouped_cells.values()))
+    fig = plt.figure(figsize=figsize)
+    outer = fig.add_gridspec(len(grouped_cells), 1, left=0.12, right=0.99,
+                             top=0.97, bottom=0.03, hspace=0.18)
+    axes_by_group = {}
+    cells = [cell for group_cells in grouped_cells.values() for cell in group_cells]
+    for row, (group, group_cells) in enumerate(grouped_cells.items()):
+        grid = outer[row].subgridspec(2, ncols, hspace=-0.45,
+                                      wspace=0.08)
+        axes = np.empty((2, ncols), dtype=object)
+        for col in range(ncols):
+            for view_row, axis in enumerate((1, 2)):
+                ax = fig.add_subplot(grid[view_row, col])
+                ax.axis('off')
+                axes[view_row, col] = ax
+            if col >= len(group_cells):
+                continue
+            xyz, edges, color, soma_depth = group_cells[col]
+            for view_row, axis in enumerate((1, 2)):
+                points = xyz[:, [0, axis]]
+                segments = [[points[a], points[b]] for a, b in edges]
+                axes[view_row, col].add_collection(LineCollection(
+                    segments, colors=[color], linewidths=linewidth,
+                    capstyle='round', joinstyle='round'))
+                axes[view_row, col].autoscale_view()
+                axes[view_row, col].set_aspect('equal', adjustable='box')
+            axes[1, col].axhline(soma_depth, color='black', linewidth=0.5)
+        axes_by_group[group] = axes
+        fig.text(0.07, 0.97 - (row + 0.5) * 0.94 / len(grouped_cells),
+                 group, ha='center', va='center', fontsize=14,
+                 fontweight='bold')
+
+    if not scale:
+        x = np.concatenate([cell[0][:, 0] for cell in cells])
+        y = np.concatenate([cell[0][:, 1] for cell in cells])
+        z = np.concatenate([cell[0][:, 2] for cell in cells])
+        def limits(values):
+            pad = max(np.ptp(values) * 0.03, 1)
+            return values.min() - pad, values.max() + pad
+        xlim, ylim, zlim = limits(x), limits(y), limits(z)
+        for axes in axes_by_group.values():
+            for ax in axes[0]:
+                ax.set_xlim(xlim)
+                ax.set_ylim(ylim)
+            for ax in axes[1]:
+                ax.set_xlim(xlim)
+                ax.set_ylim(zlim)
+    return fig, axes_by_group

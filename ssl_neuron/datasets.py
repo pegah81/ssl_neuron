@@ -1,5 +1,6 @@
 import torch
 import pickle
+import json
 import numpy as np
 from tqdm import tqdm
 from pathlib import Path
@@ -51,8 +52,6 @@ class GraphDataset(Dataset):
             raise FileNotFoundError(f'No feature files found for {mode} split')
 
         self.feature_dim = config['data']['feat_dim']
-        if self.feature_dim not in (3, 4):
-            raise ValueError(f"data.feat_dim must be 3 or 4, got {self.feature_dim}")
         available_features = np.load(sample_file, mmap_mode='r').shape[1]
         if available_features < self.feature_dim:
             raise ValueError(
@@ -60,24 +59,38 @@ class GraphDataset(Dataset):
                 f'has only {available_features}'
             )
 
-        self.radius_min = None
-        self.radius_max = None
+        self.radius_mean = None
+        self.radius_std = None
         if self.feature_dim == 4:
-            train_ids = np.load(Path(data_path, 'train_ids.npy')).astype(str)
-            train_files = [
-                Path(data_path, 'skeletons', str(cell_id), 'features.npy')
-                for cell_id in train_ids
-            ]
-            self.radius_min, self.radius_max = np.inf, -np.inf
-            for path in train_files:
-                if path.exists():
-                    radii = np.load(path, mmap_mode='r')[:, 3]
-                    if not np.isfinite(radii).all():
-                        raise ValueError(f'Non-finite r_median values in {path}')
-                    self.radius_min = min(self.radius_min, radii.min())
-                    self.radius_max = max(self.radius_max, radii.max())
-            if not np.isfinite(self.radius_min):
-                raise ValueError('No training r_median values found')
+            mean = config['data'].get('mean_norm_train')
+            std = config['data'].get('std_norm_train')
+
+            if mode == 'train' or mean is None or std is None:
+                train_ids = np.load(Path(data_path, 'train_ids.npy')).astype(str)
+                radius_sum = 0.0
+                radius_sq_sum = 0.0
+                radius_count = 0
+                for cell_id in train_ids:
+                    path = Path(data_path, 'skeletons', str(cell_id), 'features.npy')
+                    if not path.exists():
+                        continue
+                    radii = np.asarray(np.load(path, mmap_mode='r')[:, 3], dtype=np.float64)
+                    radius_sum += radii.sum()
+                    radius_sq_sum += np.square(radii).sum()
+                    radius_count += radii.size
+
+                mean = radius_sum / radius_count
+                variance = max(radius_sq_sum / radius_count - mean ** 2, 0.0)
+                std = np.sqrt(variance)
+                if std == 0:
+                    std = 1.0
+
+                config['data']['mean_norm_train'] = float(mean)
+                config['data']['std_norm_train'] = float(std)
+
+            self.radius_mean = float(mean)
+            self.radius_std = float(std)
+
 
         # Load graphs.
         self.manager = Manager()
@@ -95,8 +108,9 @@ class GraphDataset(Dataset):
                 )
             features = features[:, :self.feature_dim]
             if self.feature_dim == 4:
-                span = self.radius_max - self.radius_min
-                features[:, 3] = 0 if span == 0 else (features[:, 3] - self.radius_min) / span
+                features[:, 3] = (
+                    features[:, 3] - self.radius_mean
+                ) / self.radius_std
             original_n_nodes = len(features)
             with open(Path(data_path, 'skeletons', str(cell_id), 'neighbors.pkl'), 'rb') as f:
                 neighbors = pickle.load(f)
@@ -271,7 +285,7 @@ class GraphDataset(Dataset):
         raise KeyError(f"Cell ID {cell_id} not found")
     
 
-def build_dataloader(config, use_cuda=torch.cuda.is_available()):
+def build_dataloader(config, use_cuda=torch.cuda.is_available(), config_path=None):
 
     kwargs = {'num_workers':config['data']['num_workers'], 'pin_memory':True, 'persistent_workers': True} if use_cuda else {}
 
@@ -312,5 +326,16 @@ def build_dataloader(config, use_cuda=torch.cuda.is_available()):
             shuffle=False,
             drop_last=True,
             **kwargs)
+
+    # Persist the training-fitted radius statistics for later evaluation runs.
+    if (
+        config_path is not None
+        and config['data'].get('feat_dim') == 4
+        and 'mean_norm_train' in config['data']
+        and 'std_norm_train' in config['data']
+    ):
+        with open(config_path, 'w') as config_file:
+            json.dump(config, config_file, indent=4)
+            config_file.write('\n')
 
     return train_loader, val_loader

@@ -18,7 +18,7 @@ from ssl_neuron.train import Trainer
 from ssl_neuron.graphdino import create_model
 from ssl_neuron.datasets import build_dataloader
 
-TRIAL = "trial2s"
+TRIAL = "trial4s"
 parser = argparse.ArgumentParser()
 parser.add_argument('--config', help='Path to config file.', type=str, default=f'./configs/{TRIAL}.json')
 
@@ -29,7 +29,7 @@ def main(args):
     config['trainer']['trial'] = TRIAL
     # load data
     print('Loading dataset: {}'.format(config['data']['class']))
-    train_loader, val_loader = build_dataloader(config)
+    train_loader, val_loader = build_dataloader(config, config_path=args.config)
 
     # build model 
     model = create_model(config)

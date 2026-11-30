@@ -14,7 +14,7 @@
         "path": "/gpfs01/berens/user/pgivehchian/ssl_neuron/ssl_neuron/data/",
         "n_nodes": 512,
         "cache_nodes": 1000,
-        "feat_dim": 4,
+        "feat_dim": 3,
         "batch_size": 16,
         "num_workers": 6,
         "jitter_var": [1, 1, 0.2],
