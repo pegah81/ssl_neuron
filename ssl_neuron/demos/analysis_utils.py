@@ -4,6 +4,19 @@ import matplotlib.pyplot as plt
 from pathlib import Path
 import pickle
 
+import numpy as np
+import pandas as pd
+from pathlib import Path
+from matplotlib.colors import TwoSlopeNorm
+import matplotlib.pyplot as plt
+import matplotlib as mpl
+from openTSNE import TSNE
+from matplotlib.lines import Line2D
+
+
+import ipywidgets as widgets
+
+from IPython.display import display
 import os
 
 
@@ -416,3 +429,362 @@ def plot_grouped_skeletons(groups, config, cell_meta, color_dict, figsize=None,
                 ax.set_xlim(xlim)
                 ax.set_ylim(zlim)
     return fig, axes_by_group
+
+
+
+
+def plot_tsne_interactive(
+    cell_meta,
+    unknown_labels=True,
+    color_by="celltype",
+    perplexity=30,
+    random=True,
+    color_dict=None,
+    random_state=42,
+):
+    required = {"latent", "cell_id", "split"}
+    plot_df = cell_meta.copy()
+    if not unknown_labels and "celltype_final" in plot_df:
+        plot_df = plot_df[plot_df["celltype_final"].notna()].copy()
+    plot_df = plot_df[
+        plot_df["latent"].apply(lambda x: x is not None and len(x) > 0)
+    ].copy()
+    embeddings = plot_df["latent"].apply(
+        lambda x: np.asarray(x, dtype=np.float32).reshape(-1)
+    )
+    lengths = embeddings.str.len()
+    valid = lengths == lengths.mode().iloc[0]
+    plot_df = plot_df.loc[valid].reset_index(drop=True)
+    X = np.stack(embeddings.loc[valid].values)
+    coordinates = TSNE(
+        n_components=2,
+        perplexity=perplexity,
+        initialization="pca",
+        learning_rate="auto",
+        n_jobs=-1,
+        random_state=random_state,
+        verbose=False,
+    ).fit(X)
+
+    plot_df[["TSNE1", "TSNE2"]] = np.asarray(coordinates)
+    if random:
+        order = np.random.default_rng(random_state).permutation(len(plot_df))
+        plot_df = plot_df.iloc[order]
+
+    plotted = plot_df.reset_index(drop=True)
+    is_val = plotted["split"].eq("val")
+
+    fig, ax = plt.subplots(figsize=(13, 6.5))
+    ax.set_facecolor("white")
+    ax.grid(linestyle="--", linewidth=0.5, alpha=0.2)
+    ax.set_axisbelow(True)
+
+    points = []
+    handles = []
+
+    if color_by == "celltype":
+        colors = plotted["celltype_final"].map(color_dict).fillna("lightgrey")
+
+        for val, marker in [(False, "o"), (True, "^")]:
+            mask = is_val == val
+            if mask.any():
+                points.append(ax.scatter(
+                    plotted.loc[mask, "TSNE1"],
+                    plotted.loc[mask, "TSNE2"],
+                    c=colors.loc[mask],
+                    marker=marker,
+                    s=24,
+                    alpha=0.85,
+                    picker=5,
+                ))
+        present = plotted["celltype_final"].dropna().unique()
+        handles = [
+            Line2D([], [], marker="o", linestyle="",
+                   color=color_dict[label], label=str(label))
+            for label in present if label in color_dict
+        ]
+
+        if unknown_labels and plotted["celltype_final"].isna().any():
+            handles.append(Line2D(
+                [], [], marker="o", linestyle="",
+                color="lightgrey", label="Unknown"
+            ))
+    elif color_by == "none":
+        for val, marker in [(False, "o"), (True, "^")]:
+            mask = is_val == val
+            if mask.any():
+                points.append(ax.scatter(
+                    plotted.loc[mask, "TSNE1"],
+                    plotted.loc[mask, "TSNE2"],
+                    color="steelblue",
+                    marker=marker,
+                    s=24,
+                    alpha=0.85,
+                    picker=5,
+                ))
+
+    elif color_by in plotted.columns:
+        values = pd.to_numeric(plotted[color_by], errors="coerce").to_numpy()
+        finite = np.isfinite(values)
+
+        vmin, vmax = np.nanpercentile(values[finite], [2, 98])
+        vcenter = np.nanmedian(values[finite])
+
+        norm = (
+            TwoSlopeNorm(vmin=vmin, vcenter=vcenter, vmax=vmax)
+            if vmin < vcenter < vmax
+            else mpl.colors.Normalize(vmin=vmin, vmax=vmax)
+        )
+
+        for val, marker in [(False, "o"), (True, "^")]:
+            mask = (is_val == val).to_numpy() & finite
+            if mask.any():
+                points.append(ax.scatter(
+                    plotted.loc[mask, "TSNE1"],
+                    plotted.loc[mask, "TSNE2"],
+                    c=values[mask],
+                    cmap="RdBu_r",
+                    norm=norm,
+                    marker=marker,
+                    s=24,
+                    alpha=0.85,
+                    picker=5,
+                ))
+
+        fig.colorbar(points[0], ax=ax, label=color_by)
+    else:
+        raise ValueError(f"Unknown color_by={color_by!r}.")
+    if color_by == "celltype":
+        celltype_legend = ax.legend(
+            handles=handles,
+            title="Cell type",
+            frameon=False,
+            bbox_to_anchor=(1.02, 1),
+            loc="upper left",
+            fontsize=6.5,
+            labelspacing=0.3    
+        )
+        ax.add_artist(celltype_legend)
+    split_handles = [
+        Line2D([], [], marker="o", linestyle="", color="grey",
+               label="Train / other"),
+        Line2D([], [], marker="^", linestyle="", color="grey",
+               label="Validation"),
+    ]
+
+    ax.legend(
+        handles=split_handles,
+        title="Split",
+        frameon=False,
+        bbox_to_anchor=(1.02, 0),
+        loc="lower left",
+        fontsize=7,
+        labelspacing=0.3
+    )
+
+    cell_id_box = widgets.Text(
+        description="Selected cell ID:",
+        style={"description_width": "initial"},
+        layout=widgets.Layout(width="320px"),
+    )
+
+    annotation = ax.annotate(
+        "", xy=(0, 0), xytext=(12, 12),
+        textcoords="offset points",
+        bbox={"boxstyle": "round", "fc": "white", "alpha": 0.95},
+        arrowprops={"arrowstyle": "->"},
+    )
+    annotation.set_visible(False)
+
+    def on_pick(event):
+        if event.artist not in points or not len(event.ind):
+            return
+
+        collection_idx = points.index(event.artist)
+        split_value = [False, True][collection_idx]
+        subset = plotted.loc[is_val == split_value].reset_index(drop=True)
+        row = subset.iloc[event.ind[0]]
+
+        cell_id_box.value = str(row["cell_id"])
+        annotation.xy = (row["TSNE1"], row["TSNE2"])
+        annotation.set_text(
+            f"Cell ID: {row['cell_id']}\n"
+            f"Cell type: {row.get('celltype_final', 'Unknown')}\n"
+            f"Split: {row['split']}"
+        )
+        annotation.set_visible(True)
+        fig.canvas.draw_idle()
+
+    fig.canvas.mpl_connect("pick_event", on_pick)
+
+    ax.set(
+        xlabel="t-SNE 1",
+        ylabel="t-SNE 2",
+        title=f"t-SNE colored by {color_by}",
+    )
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.spines[["left", "bottom"]].set_color("#CCCCCC")
+
+    fig.subplots_adjust(left=0.08, right=0.68, top=0.92, bottom=0.10)
+    display(cell_id_box)
+    plt.show()
+
+    return plot_df
+
+
+def plot_tsne_no_interact(
+    cell_meta,
+    unknown_labels=True,
+    color_by='celltype',
+    perplexity=30,
+    random=True,
+    color_dict=None
+):
+
+    if unknown_labels:
+        plot_df = cell_meta.copy()
+    else:
+        plot_df = cell_meta[cell_meta['celltype_final'].notna()].copy()
+
+    X = np.stack(plot_df['latent'].values).astype(np.float32)
+
+    print("Embedding shape:", X.shape)
+    print("Embedding dtype:", X.dtype)
+
+    # Run t-SNE
+    tsne = TSNE(
+        n_components=2,
+        perplexity=perplexity,
+        random_state=42,
+        initialization='pca',
+        learning_rate=200.0,
+        n_jobs=-1
+    )
+
+    X_tsne = np.array(tsne.fit(X))
+
+    plot_df['TSNE1'] = X_tsne[:, 0]
+    plot_df['TSNE2'] = X_tsne[:, 1]
+
+    if random:
+        plot_df = plot_df.sample(frac=1).reset_index(drop=True)
+
+    fig, ax = plt.subplots(
+        figsize=(8, 5) if color_by != 'celltype' else (12, 5)
+    )
+
+    # 1. Color by cell type
+    if color_by == 'celltype':
+
+        if color_dict is None:
+            color_dict = get_celltype_colors(plot_df)
+
+        point_colors = plot_df['celltype_final'].map(color_dict)
+
+        if unknown_labels:
+            point_colors = point_colors.fillna('lightgrey')
+
+        ax.scatter(
+            plot_df['TSNE1'],
+            plot_df['TSNE2'],
+            c=point_colors,
+            s=15,
+            alpha=0.8,
+            zorder=2
+        )
+
+        from matplotlib.lines import Line2D
+
+        legend_elements = [
+            Line2D(
+                [0], [0],
+                marker='o',
+                color='w',
+                label=str(celltype),
+                markerfacecolor=color,
+                markersize=6
+            )
+            for celltype, color in color_dict.items()
+        ]
+
+        if unknown_labels:
+            legend_elements.append(
+                Line2D(
+                    [0], [0],
+                    marker='o',
+                    color='w',
+                    label='Unknown',
+                    markerfacecolor='lightgrey',
+                    markersize=6
+                )
+            )
+
+        ax.legend(
+            handles=legend_elements,
+            title='Cell Type',
+            bbox_to_anchor=(1.02, 1),
+            loc='upper left',
+            ncol=2,
+            fontsize=8,
+            markerscale=1.5
+        )
+
+    # 2. Color by a continuous variable
+    elif color_by in plot_df.columns and color_by != 'none':
+
+        values = plot_df[color_by].to_numpy(dtype=float)
+
+        vmin, vmax = np.nanpercentile(values, [2, 98])
+        vcenter = np.nanmean(values)
+
+        norm = TwoSlopeNorm(
+            vmin=vmin,
+            vcenter=vcenter,
+            vmax=vmax
+        )
+
+        cmap = mpl.colormaps['RdBu_r']
+
+        if random:
+            order = np.random.permutation(len(plot_df))
+        else:
+            order = np.arange(len(plot_df))
+
+        sc = ax.scatter(
+            plot_df['TSNE1'].to_numpy()[order],
+            plot_df['TSNE2'].to_numpy()[order],
+            c=values[order],
+            cmap=cmap,
+            norm=norm,
+            s=15,
+            alpha=0.8
+        )
+
+        cbar = fig.colorbar(sc, ax=ax)
+        cbar.set_label(color_by)
+
+    # 3. Single color
+    elif color_by == 'none':
+
+        ax.scatter(
+            plot_df['TSNE1'],
+            plot_df['TSNE2'],
+            color='steelblue',
+            s=15,
+            alpha=0.7
+        )
+
+    else:
+        raise ValueError(
+            f"Unknown color_by='{color_by}'. "
+            "Use 'celltype', 'none', or a numerical column name."
+        )
+
+    ax.set_xlabel('t-SNE 1')
+    ax.set_ylabel('t-SNE 2')
+    ax.set_title(f't-SNE of Neuron Embeddings (colored by {color_by})')
+
+    plt.tight_layout()
+    plt.show()
+
+    return plot_df
