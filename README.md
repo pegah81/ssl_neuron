@@ -45,6 +45,8 @@ The crop always includes the soma. If it contains more than `n_nodes` nodes, it 
 
 The `mean_norm_train` and `std_norm_train` settings are the training-set mean and standard deviation for the fourth node feature (radius). They were carried over from `trial4s` so the local model receives radius values on the same scale as the global model. They do not control the XYZ crop. If `feat_dim` is 3, these radius settings are unused.
 
+Set `center_z_on_soma` to `true` in the local config to subtract the soma's Z coordinate from every cropped node before it is returned to the model. The default `false` preserves the stored Z coordinates.
+
 Start training with:
 
 ```

@@ -12,19 +12,20 @@
     "data": {
         "class": "eyewire2",
         "path": "/gpfs01/berens/user/pgivehchian/ssl_neuron/ssl_neuron/data/",
-        "n_nodes": 200,
+        "n_nodes": 300,
         "cache_nodes": 1000,
         "feat_dim": 4,
         "batch_size": 16,
         "num_workers": 6,
-        "jitter_var": [0,0,0],
+        "jitter_var": [0.1,0.1,0.1],
         "translate_var": [5,5,0],
         "rotation_axis": "z",
         "n_drop_branch": 10,
         "mean_norm_train": 0.2604828329799393,
         "std_norm_train": 0.1414007598059576,
         "view": "local",
-        "local_crop_radius": 25
+        "local_crop_radius": 25,
+        "center_z_on_soma": true
     },
     "optimizer": {
         "lr": 0.0001,

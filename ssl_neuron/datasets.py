@@ -297,6 +297,7 @@ class LocalGraphDataset(Dataset):
         self.jitter_var = data.get('jitter_var', [0, 0, 0])
         self.rotation_axis = data.get('rotation_axis')
         self.translate_var = data.get('translate_var', [0, 0, 0])
+        self.center_z_on_soma = data.get('center_z_on_soma', False)
 
         split_ids = np.load(data_path / f'{mode}_ids.npy').astype(str)
         if cell_ids is not None:
@@ -376,6 +377,8 @@ class LocalGraphDataset(Dataset):
         kept_nodes = sorted(kept_nodes)
         count = len(kept_nodes)
         cropped = self._augment_node_position(features[nodes[kept_nodes]].copy())
+        if self.center_z_on_soma:
+            cropped[:, 2] -= cropped[0, 2]
         padded = np.zeros((self.n_nodes, features.shape[1]), dtype=np.float32)
         padded[:count] = cropped
         # True marks real nodes; False marks padding that attention must ignore.
