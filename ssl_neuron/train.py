@@ -117,17 +117,18 @@ class Trainer(object):
         self.model.train()
         losses = AverageMeter()
         for i, data in enumerate(self.train_loader, 0):
-            f1, f2, a1, a2 = [x.float().to(self.device, non_blocking=True) for x in data]
+            f1, f2, a1, a2 = [x.float().to(self.device, non_blocking=True) for x in data[:4]]
+            masks = [x.to(self.device, non_blocking=True) for x in data[4:]]
             n = a1.shape[0]
 
             # compute positional encoding
-            l1 = compute_eig_lapl_torch_batch(a1)
-            l2 = compute_eig_lapl_torch_batch(a2)
+            l1 = compute_eig_lapl_torch_batch(a1, node_mask=masks[0] if masks else None)
+            l2 = compute_eig_lapl_torch_batch(a2, node_mask=masks[1] if masks else None)
             
             self.lr = self.set_lr()
             self.optimizer.zero_grad(set_to_none=True)
             
-            loss = self.model(f1, f2, a1, a2, l1, l2)
+            loss = self.model(f1, f2, a1, a2, l1, l2, *masks)
 
             # optimize 
             loss.sum().backward()
@@ -152,13 +153,14 @@ class Trainer(object):
             for data in self.val_loader:
                 f1, f2, a1, a2 = [
                     x.float().to(self.device, non_blocking=True)
-                    for x in data
+                    for x in data[:4]
                 ]
+                masks = [x.to(self.device, non_blocking=True) for x in data[4:]]
 
-                l1 = compute_eig_lapl_torch_batch(a1)
-                l2 = compute_eig_lapl_torch_batch(a2)
+                l1 = compute_eig_lapl_torch_batch(a1, node_mask=masks[0] if masks else None)
+                l2 = compute_eig_lapl_torch_batch(a2, node_mask=masks[1] if masks else None)
 
-                loss = self.model(f1, f2, a1, a2, l1, l2)
+                loss = self.model(f1, f2, a1, a2, l1, l2, *masks)
 
                 losses.update(loss.detach(), a1.shape[0])
         val_loss = losses.avg.item()
@@ -192,7 +194,9 @@ class Trainer(object):
         with torch.no_grad():
             for ds, split in datasets:
                 for i in range(len(ds)):
-                    features, adj, cell_id = ds.__getsingleitem__(i)
+                    item = ds.__getsingleitem__(i)
+                    features, adj, cell_id = item[:3]
+                    mask = item[3] if len(item) > 3 else None
 
                     features = torch.as_tensor(
                         features, dtype=torch.float32
@@ -200,11 +204,13 @@ class Trainer(object):
                     adj = adj.to(self.device).unsqueeze(0)
 
                     # Compute positional encoding exactly as in training.
-                    lapl = compute_eig_lapl_torch_batch(adj)
+                    node_mask = mask.unsqueeze(0).to(self.device) if mask is not None else None
+                    lapl = compute_eig_lapl_torch_batch(adj, node_mask=node_mask)
 
                     # Extract CLS latent from the EMA teacher encoder.
                     latent, _ = self.model.teacher_encoder(
-                        features, adj, lapl
+                        features, adj, lapl,
+                        node_mask,
                     )
 
                     latents.append({

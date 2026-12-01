@@ -49,7 +49,7 @@ class GraphAttention(nn.Module):
     def fused_mul_add(a, b, c, d):
         return (a * b) + (c * d)
 
-    def forward(self, x, adj):
+    def forward(self, x, adj, node_mask=None):
         B, N, C = x.shape # (batch x num_nodes x feat_dim)
         qkv = self.qkv_projection(x).view(B, N, 3, self.num_heads, self.dim).permute(0, 3, 1, 2, 4)
         query, key, value = qkv.unbind(dim=3) # (batch x num_heads x num_nodes x dim)
@@ -67,6 +67,8 @@ class GraphAttention(nn.Module):
         # Compute trade-off between local and global attention.
         attn = self.fused_mul_add(gamma[:, :, :, 0:1], attn, gamma[:, :, :, 1:2], adj)
         
+        if node_mask is not None:
+            attn = attn.masked_fill(~node_mask[:, None, None, :], float('-inf'))
         attn = attn.softmax(dim=-1)
 
         x = (attn @ value).transpose(1, 2).reshape(B, N, -1) # (batch_size x num_nodes x (num_heads * dim))
@@ -101,9 +103,9 @@ class AttentionBlock(nn.Module):
         self.norm2 = norm_layer(dim)
         self.mlp = MLP(dim=dim, hidden_dim=dim * mlp_ratio)
 
-    def forward(self, x, a):
+    def forward(self, x, a, node_mask=None):
         x = self.norm1(x)
-        x = self.attn(x, a) + x
+        x = self.attn(x, a, node_mask) + x
         x = self.norm2(x)
         x = self.mlp(x) + x
         return x
@@ -154,7 +156,7 @@ class GraphTransformer(nn.Module):
             nn.Linear(dim * 2, dim)
         )
 
-    def forward(self, node_feat, adj, lapl):
+    def forward(self, node_feat, adj, lapl, node_mask=None):
         B, N, _ = node_feat.shape
 
         # Compute initial node embedding.
@@ -175,9 +177,14 @@ class GraphTransformer(nn.Module):
         adj_cls[:, 0, 0] = 1.
         adj_cls[:, 1:, 1:] = adj
 
+        if node_mask is not None:
+            node_mask = torch.cat((torch.ones(B, 1, dtype=torch.bool, device=node_feat.device), node_mask.bool()), dim=1)
+            pos_embedding_token = pos_embedding_token * node_mask[:, 1:, None]
+            pos_embedding = torch.cat((cls_pos_enc, pos_embedding_token), dim=1)
+
         x += pos_embedding
         for block in self.blocks:
-            x = block(x, adj_cls)
+            x = block(x, adj_cls, node_mask)
         x = x[:, 0]
         x = self.mlp_head(x)
 
@@ -258,19 +265,20 @@ class GraphDINO(nn.Module):
         new_teacher_centers = self.teacher_centering_ema_updater.update_average(self.teacher_centers, self.previous_centers)
         self.teacher_centers.copy_(new_teacher_centers)
 
-    def forward(self, node_feat1, node_feat2, adj1, adj2, lapl1, lapl2):
+    def forward(self, node_feat1, node_feat2, adj1, adj2, lapl1, lapl2, mask1=None, mask2=None):
         batch_size = node_feat1.shape[0]
 
         # Concatenate the two views to compute embeddings as one batch.
         node_feat = torch.cat([node_feat1, node_feat2], dim=0)
         adj = torch.cat([adj1, adj2], dim=0)
         lapl = torch.cat([lapl1, lapl2], dim=0)
+        mask = torch.cat([mask1, mask2], dim=0) if mask1 is not None else None
 
-        _, student_proj = self.student_encoder(node_feat, adj, lapl)
+        _, student_proj = self.student_encoder(node_feat, adj, lapl, mask)
         student_proj1, student_proj2 = torch.split(student_proj, batch_size, dim=0)
 
         with torch.no_grad():
-            _, teacher_proj = self.teacher_encoder(node_feat, adj, lapl)
+            _, teacher_proj = self.teacher_encoder(node_feat, adj, lapl, mask)
             teacher_proj1, teacher_proj2 = torch.split(teacher_proj, batch_size, dim=0)
 
         teacher_logits_avg = teacher_proj.mean(dim = 0)
@@ -281,6 +289,20 @@ class GraphDINO(nn.Module):
         loss = (loss1 + loss2) / 2
 
         return loss
+
+
+class LocalGlobalFusion(nn.Module):
+    """Merge global and local encoder embeddings into one representation."""
+    def __init__(self, embedding_dim):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(embedding_dim * 2, embedding_dim),
+            nn.GELU(),
+            nn.Linear(embedding_dim, embedding_dim),
+        )
+
+    def forward(self, global_embedding, local_embedding):
+        return self.net(torch.cat((global_embedding, local_embedding), dim=-1))
 
 
 def create_model(config):

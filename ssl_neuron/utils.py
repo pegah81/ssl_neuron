@@ -92,69 +92,69 @@ def subsample_graph(neighbors=None, not_deleted=None, keep_nodes=200, protected=
 
 
 
-def rotate_graph(pos_matrix, axis=None):
-    ''' Randomly rotate graph in xyz-direction.
-
-    Args:
-        pos_matrix: Matrix with xyz-node positions (N x 3).
-        axis: Axis around which to rotate. Defaults to `None`,
-            in which case no rotation is performed.
-    '''
-    if axis is None:
-        return pos_matrix
-
-    rotation_matrix = R.random().as_matrix()
-    
-    if axis == 'x':
-        rotation_matrix[0, 1] = 0
-        rotation_matrix[0, 2] = 0
-        rotation_matrix[0, 0] = 1
-        rotation_matrix[1, 0] = 0
-        rotation_matrix[2, 0] = 0
-    elif axis == 'y':
-        rotation_matrix[0, 1] = 0
-        rotation_matrix[1, 0] = 0
-        rotation_matrix[1, 1] = 1
-        rotation_matrix[1, 2] = 0
-        rotation_matrix[2, 1] = 0
-    elif axis == 'z':
-        rotation_matrix[0, 2] = 0
-        rotation_matrix[1, 2] = 0
-        rotation_matrix[2, 2] = 1
-        rotation_matrix[2, 0] = 0
-        rotation_matrix[2, 1] = 0
-
-    rot_pos_matrix = pos_matrix @ rotation_matrix
-    return rot_pos_matrix
-
 # def rotate_graph(pos_matrix, axis=None):
-#     """Randomly rotate graph around one configured axis without distortion."""
+#     ''' Randomly rotate graph in xyz-direction.
+
+#     Args:
+#         pos_matrix: Matrix with xyz-node positions (N x 3).
+#         axis: Axis around which to rotate. Defaults to `None`,
+#             in which case no rotation is performed.
+#     '''
 #     if axis is None:
 #         return pos_matrix
 
-#     angle = np.random.uniform(0, 2 * np.pi)
-#     c, s = np.cos(angle), np.sin(angle)
+#     rotation_matrix = R.random().as_matrix()
+    
+#     if axis == 'x':
+#         rotation_matrix[0, 1] = 0
+#         rotation_matrix[0, 2] = 0
+#         rotation_matrix[0, 0] = 1
+#         rotation_matrix[1, 0] = 0
+#         rotation_matrix[2, 0] = 0
+#     elif axis == 'y':
+#         rotation_matrix[0, 1] = 0
+#         rotation_matrix[1, 0] = 0
+#         rotation_matrix[1, 1] = 1
+#         rotation_matrix[1, 2] = 0
+#         rotation_matrix[2, 1] = 0
+#     elif axis == 'z':
+#         rotation_matrix[0, 2] = 0
+#         rotation_matrix[1, 2] = 0
+#         rotation_matrix[2, 2] = 1
+#         rotation_matrix[2, 0] = 0
+#         rotation_matrix[2, 1] = 0
 
-#     if axis == "x":
-#         rotation_matrix = np.array([
-#             [1,  0,  0],
-#             [0,  c, -s],
-#             [0,  s,  c],
-#         ])
-#     elif axis == "y":
-#         rotation_matrix = np.array([
-#             [ c,  0,  s],
-#             [ 0,  1,  0],
-#             [-s,  0,  c],
-#         ])
-#     elif axis == "z":
-#         rotation_matrix = np.array([
-#             [c, -s,  0],
-#             [s,  c,  0],
-#             [0,  0,  1],
-#         ])
+#     rot_pos_matrix = pos_matrix @ rotation_matrix
+#     return rot_pos_matrix
 
-#     return pos_matrix @ rotation_matrix
+def rotate_graph(pos_matrix, axis=None):
+    """Randomly rotate graph around one configured axis without distortion."""
+    if axis is None:
+        return pos_matrix
+
+    angle = np.random.uniform(0, 2 * np.pi)
+    c, s = np.cos(angle), np.sin(angle)
+
+    if axis == "x":
+        rotation_matrix = np.array([
+            [1,  0,  0],
+            [0,  c, -s],
+            [0,  s,  c],
+        ])
+    elif axis == "y":
+        rotation_matrix = np.array([
+            [ c,  0,  s],
+            [ 0,  1,  0],
+            [-s,  0,  c],
+        ])
+    elif axis == "z":
+        rotation_matrix = np.array([
+            [c, -s,  0],
+            [s,  c,  0],
+            [0,  0,  1],
+        ])
+
+    return pos_matrix @ rotation_matrix
 
 
 def jitter_node_pos(node_positions, scale=(1,1,0.2)):
@@ -252,7 +252,7 @@ def adjacency_to_neighbors(adj_matrix):
     return neigh
 
 
-def compute_eig_lapl_torch_batch(adj_matrix, pos_enc_dim=32):
+def compute_eig_lapl_torch_batch(adj_matrix, pos_enc_dim=32, node_mask=None):
     """ Compute positional encoding using graph laplacian.
         Adapted from https://github.com/graphdeeplearning/benchmarking-gnns/blob/ef8bd8c7d2c87948bc1bdd44099a52036e715cd0/data/molecules.py#L147-L168.
     
@@ -261,6 +261,14 @@ def compute_eig_lapl_torch_batch(adj_matrix, pos_enc_dim=32):
         pos_enc_dim: Output dimensions of positional encoding.
     """
     b, n, _ = adj_matrix.size()
+
+    if node_mask is not None:
+        pos_enc = adj_matrix.new_zeros(b, n, pos_enc_dim)
+        for i in range(b):
+            valid = node_mask[i].bool()
+            valid_adj = adj_matrix[i:i + 1, valid][:, :, valid]
+            pos_enc[i, valid] = compute_eig_lapl_torch_batch(valid_adj, pos_enc_dim)[0]
+        return pos_enc
     
     # Laplacian
     A = adj_matrix.float()

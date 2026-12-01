@@ -37,6 +37,22 @@ python3 ssl_neuron/main.py --config=ssl_neuron/configs/config.json
 
 The training code will write checkpoint files of the model weights to the checkpoint directory specified in the config file.
 
+### Training on local structure
+
+`ssl_neuron/configs/local.json` trains the same GraphDINO encoder on soma-centered XYZ crops. For each cell, the loader reads the stored XYZ node positions and selects nodes whose Euclidean distance from node 0 (the soma) is at most `local_crop_radius` microns. This makes a sphere centered on the soma. Edges are kept only when both endpoint nodes are in the crop, so the resulting graph is the part of the original graph inside that sphere.
+
+The crop always includes the soma. If it contains more than `n_nodes` nodes, it first removes up to `n_drop_branch` terminal branches using the same branch-removal method as the global dataset. If it is still too large, it uses the same `subsample_graph` method, which removes leaves and contracts degree-two paths while protecting the soma. If the crop has fewer nodes, it pads the feature and adjacency arrays with zeros and marks those slots invalid; the model ignores them. Two crops are sampled independently for the self-supervised training views, then the existing position augmentations are applied. The current config uses 200 slots and `local_crop_radius: 100` (a 100-micron sphere radius).
+
+The `mean_norm_train` and `std_norm_train` settings are the training-set mean and standard deviation for the fourth node feature (radius). They were carried over from `trial4s` so the local model receives radius values on the same scale as the global model. They do not control the XYZ crop. If `feat_dim` is 3, these radius settings are unused.
+
+Start training with:
+
+```
+python3 ssl_neuron/main.py --config=ssl_neuron/configs/local.json
+```
+
+For a combined representation, pass the global and local encoder embeddings to `LocalGlobalFusion` in `ssl_neuron.graphdino`.
+
 
 ## Demos
 For examples on how to load the data, train the model and perform inference with a pretrained model, see Jupyter notebooks in the [demos folder](https://github.com/marissaweis/ssl_neuron/tree/main/ssl_neuron/demos).

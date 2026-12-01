@@ -285,30 +285,132 @@ class GraphDataset(Dataset):
         raise KeyError(f"Cell ID {cell_id} not found")
     
 
+class LocalGraphDataset(Dataset):
+    """Soma-centered XYZ crops padded to a fixed number of nodes."""
+    def __init__(self, config, mode='train', cell_ids=None):
+        data = config['data']
+        data_path = Path(data['path'])
+        self.n_nodes = data.get('n_nodes', 200)
+        self.n_drop_branch = data.get('n_drop_branch', 0)
+        crop_radius = data['local_crop_radius']
+        feature_dim = data['feat_dim']
+        self.jitter_var = data.get('jitter_var', [0, 0, 0])
+        self.rotation_axis = data.get('rotation_axis')
+        self.translate_var = data.get('translate_var', [0, 0, 0])
+
+        split_ids = np.load(data_path / f'{mode}_ids.npy').astype(str)
+        if cell_ids is not None:
+            requested_ids = {str(cell_id) for cell_id in cell_ids}
+            split_ids = [cell_id for cell_id in split_ids if cell_id in requested_ids]
+
+        self.cells = []
+        for cell_id in split_ids:
+            cell_id = str(cell_id)
+            folder = data_path / 'skeletons' / cell_id
+            features = np.load(folder / 'features.npy')[:, :feature_dim]
+            if feature_dim == 4 and 'mean_norm_train' in data:
+                features[:, 3] = (features[:, 3] - data['mean_norm_train']) / data['std_norm_train']
+            with open(folder / 'neighbors.pkl', 'rb') as graph_file:
+                neighbors = pickle.load(graph_file)
+            # The stored graphs are soma-centered and use node zero for the soma.
+            distance_from_soma = np.linalg.norm(features[:, :3] - features[0, :3], axis=1)
+            inside = distance_from_soma <= crop_radius
+            inside[0] = True
+            nodes = np.flatnonzero(inside)
+            self.cells.append((features, neighbors, nodes, cell_id))
+
+    def __len__(self):
+        return len(self.cells)
+
+    def _crop(self, cell):
+        features, neighbors, nodes, _ = cell
+        old_to_crop = {old: new for new, old in enumerate(nodes)}
+        crop_neighbors = {
+            new: {old_to_crop[n] for n in neighbors[old] if n in old_to_crop}
+            for new, old in enumerate(nodes)
+        }
+
+        # Keep the crop portion connected to the soma before distance-based pruning.
+        soma_component = set()
+        stack = [0]
+        while stack:
+            node = stack.pop()
+            if node in soma_component:
+                continue
+            soma_component.add(node)
+            stack.extend(crop_neighbors[node] - soma_component)
+
+        kept_crop_nodes = sorted(soma_component)
+        crop_to_kept = {old: new for new, old in enumerate(kept_crop_nodes)}
+        crop_neighbors = {
+            new: {crop_to_kept[n] for n in crop_neighbors[old] if n in crop_to_kept}
+            for new, old in enumerate(kept_crop_nodes)
+        }
+        nodes = nodes[kept_crop_nodes]
+        kept_nodes = set(crop_neighbors)
+
+        if len(kept_nodes) > self.n_nodes:
+            reduced_neighbors = {node: set(adjacent) for node, adjacent in crop_neighbors.items()}
+            leaf_branch_nodes = set(get_leaf_branch_nodes(reduced_neighbors))
+            distances = compute_node_distances(0, reduced_neighbors)
+            # drop random branches
+            for _ in range(self.n_drop_branch):
+                if not leaf_branch_nodes:
+                    break
+                reduced_neighbors, dropped = drop_random_branch(
+                    leaf_branch_nodes, reduced_neighbors, distances,
+                    keep_nodes=self.n_nodes,
+                )
+                kept_nodes -= dropped
+                leaf_branch_nodes -= dropped
+            # subsample
+            if len(kept_nodes) > self.n_nodes:
+                reduced_neighbors, kept_nodes = subsample_graph(
+                    neighbors=reduced_neighbors,
+                    not_deleted=kept_nodes,
+                    keep_nodes=self.n_nodes,
+                    protected=[0],
+                )
+            crop_neighbors = reduced_neighbors
+
+        kept_nodes = sorted(kept_nodes)
+        count = len(kept_nodes)
+        cropped = self._augment_node_position(features[nodes[kept_nodes]].copy())
+        padded = np.zeros((self.n_nodes, features.shape[1]), dtype=np.float32)
+        padded[:count] = cropped
+        # True marks real nodes; False marks padding that attention must ignore.
+        mask = torch.zeros(self.n_nodes, dtype=torch.bool)
+        mask[:count] = True
+
+        cropped_adjacency = neighbors_to_adjacency_torch(crop_neighbors, kept_nodes)
+        adjacency = torch.zeros(self.n_nodes, self.n_nodes)
+        adjacency[:count, :count] = cropped_adjacency
+
+        return torch.from_numpy(padded), adjacency, mask
+
+    def _augment_node_position(self, features):
+        features[:, :3] = rotate_graph(features[:, :3], axis=self.rotation_axis)
+        features[:, :3] = jitter_node_pos(features[:, :3], scale=self.jitter_var)
+        features[:, :3] = translate_soma_pos(features[:, :3], scale=self.translate_var)
+        return features
+
+    def __getitem__(self, index):
+        cell = self.cells[index]
+        features1, adj1, mask1 = self._crop(cell)
+        features2, adj2, mask2 = self._crop(cell)
+        return features1, features2, adj1, adj2, mask1, mask2
+
+    def __getsingleitem__(self, index):
+        features, adjacency, mask = self._crop(self.cells[index])
+        return features.numpy(), adjacency, self.cells[index][3], mask
+
+
 def build_dataloader(config, use_cuda=torch.cuda.is_available(), config_path=None):
 
     kwargs = {'num_workers':config['data']['num_workers'], 'pin_memory':True, 'persistent_workers': True} if use_cuda else {}
 
-    train_dataset = GraphDataset(config, mode='train')
-    labels = train_dataset.sampling_labels
-    unique_labels, counts = np.unique(labels, return_counts=True)
-    # class_counts = dict(zip(unique_labels, counts))
-
-    # alpha = config['data']['oversampling_alpha']
-
-    # sample_weights = [
-    #     1.0 / (class_counts[label] ** alpha)
-    #     for label in labels
-    # ]
-
-    sampler = BalancedSampler(labels)
-
-    # sampler = WeightedRandomSampler(
-    #     weights=sample_weights,
-    #     num_samples=len(train_dataset),
-    #     replacement=True
-    # )
-
+    dataset_class = LocalGraphDataset if config['data'].get('view') == 'local' else GraphDataset
+    train_dataset = dataset_class(config, mode='train')
     train_loader = DataLoader(
             train_dataset,
             batch_size=config['data']['batch_size'], 
@@ -318,8 +420,8 @@ def build_dataloader(config, use_cuda=torch.cuda.is_available(), config_path=Non
             drop_last=True,
             **kwargs)
 
-    val_dataset = GraphDataset(config, mode='val')
-    batch_size = val_dataset.num_samples if val_dataset.__len__() < config['data']['batch_size'] else config['data']['batch_size']
+    val_dataset = dataset_class(config, mode='val')
+    batch_size = len(val_dataset) if len(val_dataset) < config['data']['batch_size'] else config['data']['batch_size']
     val_loader = DataLoader(
             val_dataset,
             batch_size=batch_size,

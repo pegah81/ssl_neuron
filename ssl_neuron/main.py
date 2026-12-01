@@ -26,7 +26,6 @@ parser.add_argument('--config', help='Path to config file.', type=str, default=f
 def main(args):
     # load config
     config = json.load(open(args.config))
-    config['trainer']['trial'] = TRIAL
     # load data
     print('Loading dataset: {}'.format(config['data']['class']))
     train_loader, val_loader = build_dataloader(config, config_path=args.config)
