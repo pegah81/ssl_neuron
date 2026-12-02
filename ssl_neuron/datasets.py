@@ -287,7 +287,8 @@ def build_dataloader(config, use_cuda=torch.cuda.is_available()):
     #     for label in labels
     # ]
 
-    sampler = BalancedSampler(labels)
+    # Keep every class represented by at least 50 samples per epoch. 
+    sampler = BalancedSampler(labels, min_samples_per_class=50)
 
     # sampler = WeightedRandomSampler(
     #     weights=sample_weights,
@@ -298,10 +299,9 @@ def build_dataloader(config, use_cuda=torch.cuda.is_available()):
     train_loader = DataLoader(
             train_dataset,
             batch_size=config['data']['batch_size'], 
-            shuffle=True,
-            # sampler=sampler,
+            sampler=sampler,
             # drop_last=False,
-            drop_last=True,
+            drop_last=False,
             **kwargs)
 
     val_dataset = GraphDataset(config, mode='val')
