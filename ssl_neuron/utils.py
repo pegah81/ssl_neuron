@@ -1094,28 +1094,28 @@ def save_trial_results(
 
 
 class BalancedSampler(Sampler):
-    def __init__(self, labels):
+    def __init__(self, labels, min_samples_per_class=1):
         self.labels = np.asarray(labels)
         self.indices_by_label = {
             label: np.flatnonzero(self.labels == label)
             for label in np.unique(self.labels)
         }
-        self.num_samples = max(
-            len(indices) for indices in self.indices_by_label.values()
-        )
+        self.samples_per_label = {
+            label: max(len(indices), min_samples_per_class)
+            for label, indices in self.indices_by_label.items()
+        }
 
     def __iter__(self):
         indices = []
-        for class_indices in self.indices_by_label.values():
+        for label, class_indices in self.indices_by_label.items():
             indices.extend(class_indices.tolist())
-            extra_count = self.num_samples - len(class_indices)
+            extra_count = self.samples_per_label[label] - len(class_indices)
             if extra_count:
                 draws = torch.randint(len(class_indices), (extra_count,))
                 indices.extend(class_indices[draws].tolist())
 
-        # Shuffle the balanced epoch.
         order = torch.randperm(len(indices))
         return iter([indices[i] for i in order])
 
     def __len__(self):
-        return len(self.indices_by_label) * self.num_samples
+        return sum(self.samples_per_label.values())
