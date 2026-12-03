@@ -10,6 +10,14 @@ import pandas as pd
 from ssl_neuron.utils import subsample_graph, rotate_graph, jitter_node_pos, translate_soma_pos, scale_hull, get_leaf_branch_nodes, compute_node_distances, drop_random_branch, remap_neighbors, neighbors_to_adjacency_torch, adjacency_to_neighbors, BalancedSampler
 from torch.utils.data import WeightedRandomSampler, Sampler
 
+
+def _input_feature_indices(data_config):
+    """Return source columns in the order expected by the model."""
+    if data_config.get('include_z', True):
+        return list(range(data_config['feat_dim']))
+    # Keep XY and the source radius column, skipping Z entirely.
+    return [0, 1, 3]
+
 class GraphDataset(Dataset):
     """ Dataset of neuronal graphs.
 
@@ -31,6 +39,9 @@ class GraphDataset(Dataset):
         self.translate_var = config['data']['translate_var']
         self.hull_scale_range = config['data'].get('hull_scale_range', (0.0, 0.0))
         self.n_nodes = config['data']['n_nodes']
+        self.feature_indices = _input_feature_indices(config['data'])
+        self.include_z = config['data'].get('include_z', True)
+        self.radius_index = self.feature_indices.index(3) if 3 in self.feature_indices else None
 
         data_path = config['data']['path']
 
@@ -53,7 +64,7 @@ class GraphDataset(Dataset):
 
         self.feature_dim = config['data']['feat_dim']
         available_features = np.load(sample_file, mmap_mode='r').shape[1]
-        if available_features < self.feature_dim:
+        if available_features < max(self.feature_indices) + 1:
             raise ValueError(
                 f'Config asks for {self.feature_dim} features, but {sample_file} '
                 f'has only {available_features}'
@@ -61,7 +72,7 @@ class GraphDataset(Dataset):
 
         self.radius_mean = None
         self.radius_std = None
-        if self.feature_dim == 4:
+        if self.radius_index is not None:
             mean = config['data'].get('mean_norm_train')
             std = config['data'].get('std_norm_train')
 
@@ -100,16 +111,16 @@ class GraphDataset(Dataset):
             # Adapt for datasets where this is not true.
             soma_id = 0
 
-            features = np.load(Path(data_path, 'skeletons', str(cell_id), 'features.npy'))
-            if features.ndim != 2 or features.shape[1] < self.feature_dim:
+            source_features = np.load(Path(data_path, 'skeletons', str(cell_id), 'features.npy'))
+            if source_features.ndim != 2 or source_features.shape[1] < max(self.feature_indices) + 1:
                 raise ValueError(
-                    f'Expected at least {self.feature_dim} features for cell {cell_id}, '
-                    f'got shape {features.shape}'
+                    f'Expected source feature columns {self.feature_indices} for cell {cell_id}, '
+                    f'got shape {source_features.shape}'
                 )
-            features = features[:, :self.feature_dim]
-            if self.feature_dim == 4:
-                features[:, 3] = (
-                    features[:, 3] - self.radius_mean
+            features = source_features[:, self.feature_indices].copy()
+            if self.radius_index is not None:
+                features[:, self.radius_index] = (
+                    features[:, self.radius_index] - self.radius_mean
                 ) / self.radius_std
             original_n_nodes = len(features)
             with open(Path(data_path, 'skeletons', str(cell_id), 'neighbors.pkl'), 'rb') as f:
@@ -130,7 +141,7 @@ class GraphDataset(Dataset):
 
                 # Keep all node features; positional encodings use the graph.
                 features = features[
-                    list(subsampled2new.keys()), :self.feature_dim
+                    list(subsampled2new.keys()), :
                 ]
 
                 leaf_branch_nodes = get_leaf_branch_nodes(neighbors)
@@ -208,6 +219,14 @@ class GraphDataset(Dataset):
     
     
     def _augment_node_position(self, features):
+        if not self.include_z:
+            if self.rotation_axis == 'z':
+                angle = np.random.uniform(0, 2 * np.pi)
+                c, s = np.cos(angle), np.sin(angle)
+                features[:, :2] = features[:, :2] @ np.array([[c, s], [-s, c]])
+            features[:, :2] += np.random.randn(*features[:, :2].shape) * np.asarray(self.jitter_var[:2])
+            features[:, :2] += np.random.randn(1, 2) * np.asarray(self.translate_var[:2])
+            return features
         # Extract positional features (xyz-position).
         pos = features[:, :3]
 
@@ -294,6 +313,10 @@ class LocalGraphDataset(Dataset):
         self.n_drop_branch = data.get('n_drop_branch', 0)
         crop_radius = data['local_crop_radius']
         feature_dim = data['feat_dim']
+        feature_indices = _input_feature_indices(data)
+        self.feature_indices = feature_indices
+        self.include_z = data.get('include_z', True)
+        radius_index = feature_indices.index(3) if 3 in feature_indices else None
         self.jitter_var = data.get('jitter_var', [0, 0, 0])
         self.rotation_axis = data.get('rotation_axis')
         self.translate_var = data.get('translate_var', [0, 0, 0])
@@ -308,13 +331,14 @@ class LocalGraphDataset(Dataset):
         for cell_id in split_ids:
             cell_id = str(cell_id)
             folder = data_path / 'skeletons' / cell_id
-            features = np.load(folder / 'features.npy')[:, :feature_dim]
-            if feature_dim == 4 and 'mean_norm_train' in data:
-                features[:, 3] = (features[:, 3] - data['mean_norm_train']) / data['std_norm_train']
+            source_features = np.load(folder / 'features.npy')
+            features = source_features[:, feature_indices].copy()
+            if radius_index is not None and 'mean_norm_train' in data:
+                features[:, radius_index] = (features[:, radius_index] - data['mean_norm_train']) / data['std_norm_train']
             with open(folder / 'neighbors.pkl', 'rb') as graph_file:
                 neighbors = pickle.load(graph_file)
             # The stored graphs are soma-centered and use node zero for the soma.
-            distance_from_soma = np.linalg.norm(features[:, :3] - features[0, :3], axis=1)
+            distance_from_soma = np.linalg.norm(features[:, :2] - features[0, :2], axis=1) if not data.get('include_z', True) else np.linalg.norm(features[:, :3] - features[0, :3], axis=1)
             inside = distance_from_soma <= crop_radius
             inside[0] = True
             nodes = np.flatnonzero(inside)
@@ -377,7 +401,7 @@ class LocalGraphDataset(Dataset):
         kept_nodes = sorted(kept_nodes)
         count = len(kept_nodes)
         cropped = self._augment_node_position(features[nodes[kept_nodes]].copy())
-        if self.center_z_on_soma:
+        if self.center_z_on_soma and self.include_z:
             cropped[:, 2] -= cropped[0, 2]
         padded = np.zeros((self.n_nodes, features.shape[1]), dtype=np.float32)
         padded[:count] = cropped
@@ -392,9 +416,18 @@ class LocalGraphDataset(Dataset):
         return torch.from_numpy(padded), adjacency, mask
 
     def _augment_node_position(self, features):
-        features[:, :3] = rotate_graph(features[:, :3], axis=self.rotation_axis)
-        features[:, :3] = jitter_node_pos(features[:, :3], scale=self.jitter_var)
-        features[:, :3] = translate_soma_pos(features[:, :3], scale=self.translate_var)
+        if self.include_z:
+            features[:, :3] = rotate_graph(features[:, :3], axis=self.rotation_axis)
+            features[:, :3] = jitter_node_pos(features[:, :3], scale=self.jitter_var)
+            features[:, :3] = translate_soma_pos(features[:, :3], scale=self.translate_var)
+        else:
+            # With Z omitted, the third model feature is radius. Augment only XY.
+            if self.rotation_axis == 'z':
+                angle = np.random.uniform(0, 2 * np.pi)
+                c, s = np.cos(angle), np.sin(angle)
+                features[:, :2] = features[:, :2] @ np.array([[c, s], [-s, c]])
+            features[:, :2] += np.random.randn(*features[:, :2].shape) * np.asarray(self.jitter_var[:2])
+            features[:, :2] += np.random.randn(1, 2) * np.asarray(self.translate_var[:2])
         return features
 
     def __getitem__(self, index):
@@ -435,7 +468,7 @@ def build_dataloader(config, use_cuda=torch.cuda.is_available(), config_path=Non
     # Persist the training-fitted radius statistics for later evaluation runs.
     if (
         config_path is not None
-        and config['data'].get('feat_dim') == 4
+        and (config['data'].get('feat_dim') == 4 or not config['data'].get('include_z', True))
         and 'mean_norm_train' in config['data']
         and 'std_norm_train' in config['data']
     ):
