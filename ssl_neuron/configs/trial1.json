@@ -30,8 +30,8 @@
         "ckpt_dir": "ckpts/",
         "save_ckpt_every": 50,
         "seed": null,
-        "losses_dir": "/gpfs01/berens/user/pgivehchian/ssl_neuron/outputs/loss",
-        "latents_dir": "/gpfs01/berens/user/pgivehchian/ssl_neuron/outputs/latents",
-        "acc_dir": "/gpfs01/berens/user/pgivehchian/ssl_neuron/outputs/knn-acc"
+        "losses_dir": "C:/Users/ASUS/Desktop/ssl_neuron/cloned 4/ssl_neuron/outputs/loss",
+        "latents_dir": "C:/Users/ASUS/Desktop/ssl_neuron/cloned 4/ssl_neuron/outputs/latents",
+        "acc_dir": "C:/Users/ASUS/Desktop/ssl_neuron/cloned 4/ssl_neuron/outputs/knn-acc"
     }
 }

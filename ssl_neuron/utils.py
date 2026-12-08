@@ -6,7 +6,7 @@ from collections import defaultdict
 from scipy.spatial.transform import Rotation as R
 from sklearn.metrics.pairwise import cosine_distances
 from collections import Counter
-from sklearn.metrics import balanced_accuracy_score
+from sklearn.metrics import balanced_accuracy_score, f1_score
 from torch.utils.data import Sampler
 
 import os
@@ -492,11 +492,11 @@ def plot_augmentation_effects(
     """Plot each cell's full skeleton and isolated configured augmentations.
 
     ``cell_ids`` may be one cell ID or a sequence of IDs. Each cell has a
-    shared cell ID and subtype heading, followed by XY/XZ row pairs with at
-    most four variants per row. ``augmentations`` selects which variants to
-    include: ``downsample``, ``n_nodes``, ``rotation``, ``jitter``,
-    ``translation``, and ``branch_drop``. Rotation is always around Z. The
-    full skeleton is always included.
+    shared cell ID and subtype heading, followed by one XY row and one XZ row
+    with all selected variants. ``augmentations`` selects which variants to
+    include: ``downsample``, ``n_nodes``, ``rotation``, ``jitter``, and
+    ``branch_drop``. Rotation is always around Z. The full skeleton is always
+    included.
     """
     if isinstance(cell_ids, (str, bytes)) or np.isscalar(cell_ids):
         cell_ids = [cell_ids]
@@ -510,7 +510,6 @@ def plot_augmentation_effects(
         'n_nodes': 'Downsampled to n_nodes',
         'rotation': 'Rotation around Z only',
         'jitter': 'Jitter only',
-        'translation': 'Translation only',
         'branch_drop': 'Branch drop only',
     }
     aliases = {
@@ -518,7 +517,6 @@ def plot_augmentation_effects(
         'cache_nodes': 'downsample',
         'model_size': 'n_nodes',
         'rotate': 'rotation',
-        'translate': 'translation',
         'drop_branch': 'branch_drop',
         'branch': 'branch_drop',
     }
@@ -589,14 +587,12 @@ def plot_augmentation_effects(
         f'Branch drop only (n={n_drop_branch})'
     )
     variant_keys = ['full'] + selected_augmentations
-    max_panels_per_row = 4
-    ncols = min(max_panels_per_row, len(variant_keys))
-    groups_per_cell = int(np.ceil(len(variant_keys) / max_panels_per_row))
-    rows_per_cell = 1 + 2 * groups_per_cell
+    ncols = len(variant_keys)
+    rows_per_cell = 3
     if figsize is None:
         figsize = (
             4.8 * ncols,
-            (0.55 + 9.0 * groups_per_cell) * len(cell_ids),
+            9.55 * len(cell_ids),
         )
     fig = plt.figure(figsize=figsize)
     cell_grid = fig.add_gridspec(
@@ -605,13 +601,13 @@ def plot_augmentation_effects(
         height_ratios=[
             ratio
             for _ in cell_ids
-            for ratio in ([0.55] + [4.5, 4.5] * groups_per_cell)
+            for ratio in (0.55, 4.5, 4.5)
         ],
         hspace=0.34,
         wspace=0.18,
     )
     axes = np.full(
-        (2 * groups_per_cell * len(cell_ids), ncols), None, dtype=object
+        (2 * len(cell_ids), ncols), None, dtype=object
     )
 
     for row, cell_id in enumerate(cell_ids):
@@ -642,8 +638,8 @@ def plot_augmentation_effects(
             cached_neighbors, raw_features
         )
 
-        # Build the common model-sized graph once so jitter and translation
-        # are compared on the same sampled nodes and topology.
+        # Build the common model-sized graph once so jitter and rotation use
+        # the same sampled nodes and topology.
         model_neighbors = reduce_to_model_size(cached_neighbors)
         model_features, model_neighbors = remap_graph(
             model_neighbors, cached_features
@@ -655,10 +651,6 @@ def plot_augmentation_effects(
         rotated_features = rotate_graph(
             model_features.copy(), axis='z'
         )
-        translated_features = translate_soma_pos(
-            model_features.copy(), scale=data_config['translate_var']
-        )
-
         branch_neighbors = {
             node: set(adjacent) for node, adjacent in cached_neighbors.items()
         }
@@ -709,25 +701,18 @@ def plot_augmentation_effects(
             'n_nodes': (model_features, model_neighbors),
             'rotation': (rotated_features, model_neighbors),
             'jitter': (jitter_features, model_neighbors),
-            'translation': (translated_features, model_neighbors),
             'branch_drop': (branch_features, branch_neighbors),
         }
 
         for variant_index, variant_key in enumerate(variant_keys):
-            variant_group, variant_col = divmod(
-                variant_index, max_panels_per_row
-            )
+            variant_col = variant_index
             variant_title = variant_titles[variant_key]
             features, neighbors = variant_data[variant_key]
             for view_index, (x_axis, y_axis, view) in enumerate(
                 [(0, 1, 'XY'), (0, 2, 'XZ')]
             ):
-                axes_row = (
-                    row * 2 * groups_per_cell
-                    + variant_group * 2
-                    + view_index
-                )
-                grid_row = cell_start + 1 + variant_group * 2 + view_index
+                axes_row = row * 2 + view_index
+                grid_row = cell_start + 1 + view_index
                 axes[axes_row, variant_col] = fig.add_subplot(
                     cell_grid[grid_row, variant_col]
                 )
@@ -827,6 +812,99 @@ def plot_neurons(dset, cell_ids, merged_df=None, ax1=0, ax2=1, soma_id=0, augmen
         axes.flat[idx].set_visible(False)
 
     plt.tight_layout()
+    return fig, axes
+
+
+def plot_full_and_downsampled_neuron(
+    dset,
+    cell_id,
+    n_nodes=50,
+    figsize=(12, 5),
+):
+    """Plot a cell's full raw skeleton beside a graph downsampled to N nodes.
+
+    The full skeleton is loaded from the dataset's ``skeletons`` directory;
+    this avoids using the cache-downsampled graph stored in ``dset.cells``.
+    The downsampled panel shows retained nodes as red dots and graph edges as
+    lines. If the full skeleton has fewer than ``n_nodes``, all its nodes
+    are shown in the downsampled panel.
+    """
+    from copy import deepcopy
+
+    if n_nodes <= 0:
+        raise ValueError("n_nodes must be a positive integer")
+
+    config = dset.config if hasattr(dset, "config") else dset
+    data_path = Path(config["data"]["path"])
+    cell_dir = data_path / "skeletons" / str(cell_id)
+    features_path = cell_dir / "features.npy"
+    neighbors_path = cell_dir / "neighbors.pkl"
+    if not features_path.exists() or not neighbors_path.exists():
+        raise FileNotFoundError(
+            f"Skeleton files not found for cell {cell_id}: {cell_dir}"
+        )
+
+    features = np.asarray(np.load(features_path), dtype=float)
+    if features.ndim != 2 or features.shape[1] < 3:
+        raise ValueError(f"Cell {cell_id} features must contain XYZ coordinates")
+
+    with open(neighbors_path, "rb") as f:
+        raw_neighbors = pickle.load(f)
+    neighbors = {
+        int(node): set(map(int, adjacent))
+        for node, adjacent in raw_neighbors.items()
+    }
+    if len(features) != len(neighbors):
+        raise ValueError(
+            f"Cell {cell_id} has {len(features)} feature rows but "
+            f"{len(neighbors)} graph nodes"
+        )
+
+    downsampled_neighbors = deepcopy(neighbors)
+    target_nodes = min(n_nodes, len(downsampled_neighbors))
+    if len(downsampled_neighbors) > target_nodes:
+        downsampled_neighbors, _ = subsample_graph(
+            neighbors=downsampled_neighbors,
+            not_deleted=set(downsampled_neighbors),
+            keep_nodes=target_nodes,
+            protected=[0],
+        )
+
+    fig, axes = plt.subplots(1, 2, figsize=figsize)
+    plot_neuron(
+        neighbors,
+        features,
+        ax1=0,
+        ax2=1,
+        soma_id=0,
+        ax=axes[0],
+    )
+    axes[0].set_title(f"Full skeleton ({len(neighbors)} nodes)")
+    axes[0].set_axis_off()
+
+    plot_neuron(
+        downsampled_neighbors,
+        features,
+        ax1=0,
+        ax2=1,
+        soma_id=0,
+        ax=axes[1],
+    )
+    retained_nodes = sorted(downsampled_neighbors)
+    axes[1].scatter(
+        features[retained_nodes, 0],
+        features[retained_nodes, 1],
+        s=18,
+        color="red",
+        edgecolors="white",
+        linewidths=0.35,
+        zorder=10,
+    )
+    axes[1].set_title(f"Downsampled graph ({len(retained_nodes)} nodes)")
+    axes[1].set_axis_off()
+
+    fig.suptitle(f"Cell ID: {cell_id}")
+    fig.tight_layout()
     return fig, axes
 
 
@@ -1020,15 +1098,22 @@ def save_trial_results(
         k=10
     ):
 
-        accuracy_train, _ = knn_accuracy(
+        accuracy_train, train_predictions = knn_accuracy(
             cell_meta[(cell_meta["split"].isin(["train"]))],
             k=k,
             balanced=False
         )
 
-        accuracy_val, _ = knn_accuracy(
+        accuracy_val, val_predictions = knn_accuracy(
             cell_meta[(cell_meta["split"].isin(["train", "val"]))],
             cell_meta[(cell_meta["split"].isin(["val"]))],
+            k=k,
+            balanced=False
+        )
+
+        accuracy_test, test_predictions = knn_accuracy(
+            cell_meta[(cell_meta["split"].isin(["train", "val"]))],
+            cell_meta[(cell_meta["split"].isin(["test"]))],
             k=k,
             balanced=False
         )
@@ -1046,12 +1131,24 @@ def save_trial_results(
             balanced=True
         )
 
+        accuracy_test_bal, _ = knn_accuracy(
+            cell_meta[(cell_meta["split"].isin(["train", "val"]))],
+            cell_meta[(cell_meta["split"].isin(["test"]))],
+            k=k,
+            balanced=True
+        )
+
         results = {
             "trial": TRIAL,
             "train_acc": accuracy_train,
             "val_acc": accuracy_val,
+            "test_acc": accuracy_test,
             "balanced_train_acc": accuracy_train_bal,
             "balanced_val_acc": accuracy_val_bal,
+            "balanced_test_acc": accuracy_test_bal,
+            "train_f1": f1_score(train_predictions["celltype_final"], train_predictions["predicted_celltype"], average="macro", zero_division=0),
+            "val_f1": f1_score(val_predictions["celltype_final"], val_predictions["predicted_celltype"], average="macro", zero_division=0),
+            "test_f1": f1_score(test_predictions["celltype_final"], test_predictions["predicted_celltype"], average="macro", zero_division=0),
             "k": k,
             "confidence": None,
             "max_iter": config["optimizer"]["max_iter"],
@@ -1070,7 +1167,9 @@ def save_trial_results(
             "teacher_temp": config["model"]["teacher_temp"]
         }
 
-        file_path = "/gpfs01/berens/user/pgivehchian/ssl_neuron/outputs/results.csv"
+        output_dir = Path(__file__).resolve().parent.parent / "outputs"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        file_path = output_dir / "results.csv"
 
         results_df = pd.DataFrame([results])
 

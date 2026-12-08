@@ -20,6 +20,55 @@ from IPython.display import display
 import os
 
 
+def plot_normalized_confusion_matrices(
+    train_cm,
+    val_cm,
+    train_cell_types,
+    val_cell_types,
+    save_path=None,
+    figsize=(12, 14),
+):
+    """Plot train and validation confusion matrices as row percentages.
+
+    Axis tick labels are hidden to keep large cell type sets readable. The
+    train and validation matrices may have different class sets/sizes.
+    """
+    matrices = []
+    for cm in (train_cm, val_cm):
+        cm = np.asarray(cm, dtype=float)
+        row_sums = cm.sum(axis=1, keepdims=True)
+        matrices.append(np.divide(cm * 100, row_sums, out=np.zeros_like(cm), where=row_sums != 0))
+
+    # Keep both panels comparable and reserve one shared color bar.
+    width = max(figsize[0], figsize[1] * 2 / 3)
+    fig, axes = plt.subplots(1, 2, figsize=(width, figsize[1] / 2), constrained_layout=True)
+    cmap = "magma"
+    titles = ("Train KNN", "Validation KNN")
+
+    for ax, matrix, labels, title in zip(
+        axes,
+        matrices,
+        (train_cell_types, val_cell_types),
+        titles,
+    ):
+        image = ax.imshow(matrix, interpolation="nearest", cmap=cmap, vmin=0, vmax=100, aspect="equal")
+        ax.set_title(title, fontsize=14, fontweight="bold", pad=10)
+        ax.set_xlabel("Predicted cell type", labelpad=8)
+        ax.set_ylabel("True cell type", labelpad=8)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.set_xlim(-0.5, max(matrix.shape[1] - 0.5, 0.5))
+        ax.set_ylim(max(matrix.shape[0] - 0.5, 0.5), -0.5)
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+
+    fig.colorbar(image, ax=axes, fraction=0.035, pad=0.03, label="Samples in true class (%)")
+
+    if save_path is not None:
+        fig.savefig(save_path, dpi=300, bbox_inches="tight")
+    return fig, axes
+
+
 def plot_skeletons(skeletons, titles=None, figsize=(12, 5), node_size=2):
     """
     Plot a list of Skeleton objects in XY and XZ views.
@@ -474,7 +523,8 @@ def plot_tsne_interactive(
     plotted = plot_df.reset_index(drop=True)
     is_val = plotted["split"].eq("val")
 
-    fig, ax = plt.subplots(figsize=(13, 6.5))
+    fig, ax = plt.subplots(figsize=(9, 9), constrained_layout=True)
+    ax.set_box_aspect(1)
     ax.set_facecolor("white")
     ax.grid(linestyle="--", linewidth=0.5, alpha=0.2)
     ax.set_axisbelow(True)
@@ -632,6 +682,238 @@ def plot_tsne_interactive(
     return plot_df
 
 
+
+def plot_tsne_interactive_final(
+    cell_meta,
+    unknown_labels=True,
+    color_by="celltype",
+    perplexity=30,
+    random=True,
+    color_dict=None,
+    random_state=42,
+):
+    required = {"latent", "cell_id", "split"}
+    plot_df = cell_meta.copy()
+    if not unknown_labels and "celltype_final" in plot_df:
+        plot_df = plot_df[plot_df["celltype_final"].notna()].copy()
+    plot_df = plot_df[
+        plot_df["latent"].apply(lambda x: x is not None and len(x) > 0)
+    ].copy()
+    embeddings = plot_df["latent"].apply(
+        lambda x: np.asarray(x, dtype=np.float32).reshape(-1)
+    )
+    lengths = embeddings.str.len()
+    valid = lengths == lengths.mode().iloc[0]
+    plot_df = plot_df.loc[valid].reset_index(drop=True)
+    X = np.stack(embeddings.loc[valid].values)
+    coordinates = TSNE(
+        n_components=2,
+        perplexity=perplexity,
+        initialization="pca",
+        learning_rate="auto",
+        n_jobs=-1,
+        random_state=random_state,
+        verbose=False,
+    ).fit(X)
+
+    plot_df[["TSNE1", "TSNE2"]] = np.asarray(coordinates)
+    if random:
+        rng = np.random.default_rng(random_state)
+        split_order = []
+        for split_name in ("train", "val", "test"):
+            split_indices = plot_df.index[plot_df["split"].eq(split_name)].to_numpy()
+            split_order.extend(rng.permutation(split_indices))
+        other_indices = plot_df.index[~plot_df["split"].isin(["train", "val", "test"])].to_numpy()
+        split_order.extend(rng.permutation(other_indices))
+        plot_df = plot_df.loc[split_order]
+
+    plotted = plot_df.reset_index(drop=True)
+    split_masks = {
+        "train": plotted["split"].eq("train"),
+        "val": plotted["split"].eq("val"),
+        "test": plotted["split"].eq("test"),
+    }
+    split_masks["other"] = ~plotted["split"].isin(["train", "val", "test"])
+    split_styles = [
+        ("train", "o", "none"),
+        ("other", "o", "none"),
+        ("val", "^", "#383A3F"),
+        ("test", "s", "#383A3F"),
+    ]
+
+    fig, ax = plt.subplots(figsize=(9, 9), constrained_layout=True)
+    ax.set_box_aspect(1)
+    ax.set_facecolor("white")
+    ax.grid(linestyle="--", linewidth=0.5, alpha=0.2)
+    ax.set_axisbelow(True)
+
+    points = []
+    point_splits = []
+    handles = []
+
+    if color_by == "celltype":
+        colors = plotted["celltype_final"].map(color_dict).fillna("lightgrey")
+
+        for split_name, marker, outline in split_styles:
+            mask = split_masks[split_name]
+            if mask.any():
+                points.append(ax.scatter(
+                    plotted.loc[mask, "TSNE1"],
+                    plotted.loc[mask, "TSNE2"],
+                    c=colors.loc[mask],
+                    marker=marker,
+                    s=24,
+                    alpha=0.85,
+                    edgecolors=outline if outline != "none" else "none",
+                    linewidths=0.55 if outline != "none" else 0,
+                    picker=5,
+                ))
+                point_splits.append(split_name)
+        present = plotted["celltype_final"].dropna().unique()
+        handles = [
+            Line2D([], [], marker="o", linestyle="",
+                   color=color_dict[label], label=str(label))
+            for label in present if label in color_dict
+        ]
+
+        if unknown_labels and plotted["celltype_final"].isna().any():
+            handles.append(Line2D(
+                [], [], marker="o", linestyle="",
+                color="lightgrey", label="Unknown"
+            ))
+    elif color_by == "none":
+        for split_name, marker, outline in split_styles:
+            mask = split_masks[split_name]
+            if mask.any():
+                points.append(ax.scatter(
+                    plotted.loc[mask, "TSNE1"],
+                    plotted.loc[mask, "TSNE2"],
+                    color="steelblue",
+                    marker=marker,
+                    s=24,
+                    alpha=0.85,
+                    edgecolors=outline if outline != "none" else "none",
+                    linewidths=0.55 if outline != "none" else 0,
+                    picker=5,
+                ))
+                point_splits.append(split_name)
+
+    elif color_by in plotted.columns:
+        values = pd.to_numeric(plotted[color_by], errors="coerce").to_numpy()
+        finite = np.isfinite(values)
+
+        vmin, vmax = np.nanpercentile(values[finite], [2, 98])
+        vcenter = np.nanmedian(values[finite])
+
+        norm = (
+            TwoSlopeNorm(vmin=vmin, vcenter=vcenter, vmax=vmax)
+            if vmin < vcenter < vmax
+            else mpl.colors.Normalize(vmin=vmin, vmax=vmax)
+        )
+
+        for split_name, marker, outline in split_styles:
+            mask = split_masks[split_name].to_numpy() & finite
+            if mask.any():
+                points.append(ax.scatter(
+                    plotted.loc[mask, "TSNE1"],
+                    plotted.loc[mask, "TSNE2"],
+                    c=values[mask],
+                    cmap="RdBu_r",
+                    norm=norm,
+                    marker=marker,
+                    s=24,
+                    alpha=0.85,
+                    edgecolors=outline if outline != "none" else "none",
+                    linewidths=0.55 if outline != "none" else 0,
+                    picker=5,
+                ))
+                point_splits.append(split_name)
+
+        fig.colorbar(points[0], ax=ax, label=color_by)
+    else:
+        raise ValueError(f"Unknown color_by={color_by!r}.")
+    if color_by == "celltype":
+        celltype_legend = ax.legend(
+            handles=handles,
+            title="Cell type",
+            frameon=False,
+            bbox_to_anchor=(1.02, 1),
+            loc="upper left",
+            fontsize=6.5,
+            labelspacing=0.3    
+        )
+        ax.add_artist(celltype_legend)
+    split_handles = [
+        Line2D([], [], marker="o", linestyle="", color="grey",
+               label="Train / other"),
+        Line2D([], [], marker="^", linestyle="", color="white",
+               markeredgecolor="#B7791F", markeredgewidth=0.8,
+               label="Validation"),
+        Line2D([], [], marker="s", linestyle="", color="white",
+               markeredgecolor="#6B4C7A", markeredgewidth=0.8,
+               label="Test"),
+    ]
+
+    ax.legend(
+        handles=split_handles,
+        title="Split",
+        frameon=False,
+        bbox_to_anchor=(1.02, 0),
+        loc="lower left",
+        fontsize=7,
+        labelspacing=0.3
+    )
+
+    cell_id_box = widgets.Text(
+        description="Selected cell ID:",
+        style={"description_width": "initial"},
+        layout=widgets.Layout(width="320px"),
+    )
+
+    annotation = ax.annotate(
+        "", xy=(0, 0), xytext=(12, 12),
+        textcoords="offset points",
+        bbox={"boxstyle": "round", "fc": "white", "alpha": 0.95},
+        arrowprops={"arrowstyle": "->"},
+    )
+    annotation.set_visible(False)
+
+    def on_pick(event):
+        if event.artist not in points or not len(event.ind):
+            return
+
+        collection_idx = points.index(event.artist)
+        split_name = point_splits[collection_idx]
+        subset = plotted.loc[split_masks[split_name]].reset_index(drop=True)
+        row = subset.iloc[event.ind[0]]
+
+        cell_id_box.value = str(row["cell_id"])
+        annotation.xy = (row["TSNE1"], row["TSNE2"])
+        annotation.set_text(
+            f"Cell ID: {row['cell_id']}\n"
+            f"Cell type: {row.get('celltype_final', 'Unknown')}\n"
+            f"Split: {row['split']}"
+        )
+        annotation.set_visible(True)
+        fig.canvas.draw_idle()
+
+    fig.canvas.mpl_connect("pick_event", on_pick)
+
+    ax.set(
+        xlabel="t-SNE 1",
+        ylabel="t-SNE 2",
+        title=f"t-SNE colored by {color_by}",
+    )
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.spines[["left", "bottom"]].set_color("#CCCCCC")
+
+    fig.subplots_adjust(left=0.08, right=0.68, top=0.92, bottom=0.10)
+    display(cell_id_box)
+    plt.show()
+
+    return plot_df
+
+
 def plot_tsne_no_interact(
     cell_meta,
     unknown_labels=True,
@@ -675,9 +957,6 @@ def plot_tsne_no_interact(
 
     # 1. Color by cell type
     if color_by == 'celltype':
-
-        if color_dict is None:
-            color_dict = get_celltype_colors(plot_df)
 
         point_colors = plot_df['celltype_final'].map(color_dict)
 
@@ -788,3 +1067,126 @@ def plot_tsne_no_interact(
     plt.show()
 
     return plot_df
+
+
+def plot_cells_xz_scaled(
+    cell_ids,
+    config,
+    merged_df,
+    color_dict,
+    figsize=None,
+    x_spacing=50,
+    equal_xz=False,
+):
+    """Show full skeletons side by side in X-Z view, colored by subtype."""
+    from matplotlib.collections import LineCollection
+    from matplotlib.lines import Line2D
+
+    if isinstance(cell_ids, (str, bytes)) or np.isscalar(cell_ids):
+        cell_ids = [cell_ids]
+    else:
+        cell_ids = list(cell_ids)
+
+    if not cell_ids:
+        raise ValueError("cell_ids must contain at least one cell ID")
+
+    id_column = "cell_id" if "cell_id" in merged_df.columns else "cell"
+    required_columns = {id_column, "celltype_final", "soma_z"}
+    missing = required_columns.difference(merged_df.columns)
+    if missing:
+        raise ValueError(f"merged_df is missing columns: {sorted(missing)}")
+
+    celltype_by_id = dict(zip(
+        merged_df[id_column].astype(str),
+        merged_df["celltype_final"],
+    ))
+    soma_z_by_id = dict(zip(
+        merged_df[id_column].astype(str),
+        pd.to_numeric(merged_df["soma_z"], errors="coerce"),
+    ))
+
+    if figsize is None:
+        figsize = (max(12, 3.0 * len(cell_ids)), 4.5)
+
+    fig, ax = plt.subplots(figsize=figsize, layout="constrained")
+    fig.patch.set_facecolor("white")
+    ax.set_facecolor("#fbfbfb")
+    legend_handles = {}
+
+    for cell_index, cell_id in enumerate(cell_ids):
+        cell_id = str(cell_id)
+        cell = get_full_skeleton_by_cell_id(cell_id, config)
+        features = cell["features"]
+        neighbors = cell["neighbors"]
+
+        celltype = celltype_by_id.get(cell_id)
+        if celltype is None or pd.isna(celltype):
+            celltype = "Unknown subtype"
+
+        soma_z = soma_z_by_id.get(cell_id)
+        if soma_z is None or pd.isna(soma_z):
+            raise ValueError(f"Cell {cell_id} has no valid soma_z in merged_df")
+
+        color = color_dict.get(celltype, "#777777")
+        if celltype not in legend_handles:
+            legend_handles[celltype] = Line2D(
+                [], [], color=color, linewidth=2, label=str(celltype)
+            )
+
+        valid = np.isfinite(features[:, [0, 2]]).all(axis=1)
+        valid_indices = np.flatnonzero(valid)
+        xz = features[valid][:, [0, 2]]
+        xz[:, 0] += cell_index * x_spacing
+        xz[:, 1] += soma_z
+
+        index_map = {
+            int(old): new for new, old in enumerate(valid_indices)
+        }
+        segments = []
+        for node, adjacent in neighbors.items():
+            if node not in index_map:
+                continue
+            for neighbor in adjacent:
+                if neighbor > node and neighbor in index_map:
+                    segments.append([
+                        xz[index_map[node]],
+                        xz[index_map[neighbor]],
+                    ])
+
+        ax.add_collection(LineCollection(
+            segments, colors=[color], linewidths=0.7, alpha=0.85
+        ))
+        ax.scatter(xz[:, 0], xz[:, 1], color=color, s=1.5, alpha=0.55)
+
+    ax.set_xlabel(f"Display X coordinate (offset by {x_spacing} per cell)")
+    ax.set_ylabel("Absolute Z coordinate")
+    ax.set_title("Selected cell skeletons in X-Z view", fontsize=12)
+
+    ax.grid(color="#d9d9d9", linewidth=0.6, alpha=0.6)
+    ax.set_axisbelow(True)
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.legend(
+        handles=list(legend_handles.values()),
+        title="Subtype",
+        fontsize=7,
+        title_fontsize=8,
+        markerscale=0.8,
+        frameon=False,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.16),
+        ncol=min(max(1, len(legend_handles)), 6),
+        borderaxespad=0,
+        labelspacing=0.3,
+        handlelength=1.3,
+        columnspacing=0.8,
+    )
+
+    # Apply the aspect after all artists and the legend have been added so
+    # the final axes layout uses the requested X/Z data-unit scale.
+    if equal_xz:
+        ax.set_aspect(1.0, adjustable="box")
+        fig.canvas.draw()
+    else:
+        ax.set_aspect(1.6, adjustable="box")
+
+    return fig, ax

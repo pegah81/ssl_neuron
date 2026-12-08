@@ -11,7 +11,7 @@
     },
     "data": {
         "class": "eyewire2",
-        "path": "/gpfs01/berens/user/pgivehchian/ssl_neuron/ssl_neuron/data/",
+        "path": "C:/Users/ASUS/Desktop/ssl_neuron/cloned 4/ssl_neuron/ssl_neuron/data/",
         "n_nodes": 512,
         "cache_nodes": 1000,
         "feat_dim": 4,
@@ -38,12 +38,12 @@
         "exp_decay": 0.5
     },
     "trainer": {
-        "ckpt_dir": "/gpfs01/berens/user/pgivehchian/ssl_neuron/ssl_neuron/ckpts/",
+        "ckpt_dir": "C:/Users/ASUS/Desktop/ssl_neuron/cloned 4/ssl_neuron/ssl_neuron/ckpts/",
         "save_ckpt_every": 10,
         "seed": null,
-        "losses_dir": "/gpfs01/berens/user/pgivehchian/ssl_neuron/outputs/loss",
-        "latents_dir": "/gpfs01/berens/user/pgivehchian/ssl_neuron/outputs/latents",
-        "acc_dir": "/gpfs01/berens/user/pgivehchian/ssl_neuron/outputs/knn-acc",
+        "losses_dir": "C:/Users/ASUS/Desktop/ssl_neuron/cloned 4/ssl_neuron/outputs/loss",
+        "latents_dir": "C:/Users/ASUS/Desktop/ssl_neuron/cloned 4/ssl_neuron/outputs/latents",
+        "acc_dir": "C:/Users/ASUS/Desktop/ssl_neuron/cloned 4/ssl_neuron/outputs/knn-acc",
         "trial": "trial4s"
     }
 }
