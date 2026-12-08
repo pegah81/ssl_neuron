@@ -17,15 +17,23 @@
         "feat_dim": 4,
         "batch_size": 16,
         "num_workers": 6,
-        "jitter_var": [0.1,0.1,0.1],
-        "translate_var": [5,5,0],
+        "jitter_var": [
+            0.1,
+            0.1,
+            0.1
+        ],
+        "translate_var": [
+            5,
+            5,
+            0
+        ],
         "rotation_axis": "z",
         "n_drop_branch": 10,
         "mean_norm_train": 0.2604828329799393,
         "std_norm_train": 0.1414007598059576,
         "view": "local",
         "local_crop_radius": 25,
-        "center_z_on_soma": true
+        "center_z_on_soma": false
     },
     "optimizer": {
         "lr": 0.0001,
@@ -39,6 +47,6 @@
         "losses_dir": "/gpfs01/berens/user/pgivehchian/ssl_neuron/outputs/loss",
         "latents_dir": "/gpfs01/berens/user/pgivehchian/ssl_neuron/outputs/latents",
         "acc_dir": "/gpfs01/berens/user/pgivehchian/ssl_neuron/outputs/knn-acc",
-        "trial": "local_trial"
+        "trial": "trial_local2"
     }
 }
