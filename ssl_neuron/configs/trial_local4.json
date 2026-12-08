@@ -1,0 +1,45 @@
+{
+  "model": {
+    "num_classes": 1000,
+    "dim": 32,
+    "depth": 7,
+    "n_head": 8,
+    "pos_dim": 32,
+    "move_avg": 0.999,
+    "center_avg": 0.9,
+    "teacher_temp": 0.06
+  },
+  "data": {
+    "class": "eyewire2",
+    "path": "C:/Users/ASUS/Desktop/ssl_neuron/cloned 4/ssl_neuron/ssl_neuron/data/",
+    "n_nodes": 300,
+    "cache_nodes": 1000,
+    "include_z": false,
+    "feat_dim": 3,
+    "batch_size": 16,
+    "num_workers": 6,
+    "jitter_var": [0.1, 0.1, 0.1],
+    "translate_var": [5, 5, 0],
+    "rotation_axis": "z",
+    "n_drop_branch": 10,
+    "mean_norm_train": 0.2604828329799393,
+    "std_norm_train": 0.1414007598059576,
+    "view": "local",
+    "local_crop_radius": 15,
+    "center_z_on_soma": false
+  },
+  "optimizer": {
+    "lr": 0.0001,
+    "max_iter": 100000,
+    "exp_decay": 0.5
+  },
+  "trainer": {
+    "ckpt_dir": "C:/Users/ASUS/Desktop/ssl_neuron/cloned 4/ssl_neuron/ssl_neuron/ckpts/",
+    "save_ckpt_every": 10,
+    "seed": null,
+    "losses_dir": "C:/Users/ASUS/Desktop/ssl_neuron/cloned 4/ssl_neuron/outputs/loss",
+    "latents_dir": "C:/Users/ASUS/Desktop/ssl_neuron/cloned 4/ssl_neuron/outputs/latents",
+    "acc_dir": "C:/Users/ASUS/Desktop/ssl_neuron/cloned 4/ssl_neuron/outputs/knn-acc",
+    "trial": "trial_local4"
+  }
+}
