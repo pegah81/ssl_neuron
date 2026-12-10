@@ -34,10 +34,10 @@ class GraphDataset(Dataset):
 
         data_path = config['data']['path']
 
-        cell_meta = pd.read_csv(Path(data_path, 'merged_features.csv'))
+        cell_meta = pd.read_csv(Path(data_path, 'cell_meta.csv'))
 
         subtype_by_cell_id = dict(
-            zip(cell_meta['cell'].astype(np.str_), cell_meta['celltype_final'])
+            zip(cell_meta['cell_id'].astype(np.str_), cell_meta['celltype_final'])
         )
         
         # Load cell ids.
