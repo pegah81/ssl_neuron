@@ -1158,18 +1158,141 @@ def plot_cells_xz_scaled(
         ))
         ax.scatter(xz[:, 0], xz[:, 1], color=color, s=1.5, alpha=0.55)
 
-    ax.set_xlabel(f"Display X coordinate (offset by {x_spacing} per cell)")
-    ax.set_ylabel("Absolute Z coordinate")
-    ax.set_title("Selected cell skeletons in X-Z view", fontsize=12)
+    ax.set_xlabel(f"Display X coordinate (offset by {x_spacing} per cell)", fontsize=12)
+    ax.set_ylabel("Absolute Z coordinate", fontsize=12)
+    ax.set_title("Selected cell skeletons in X-Z view", fontsize=14)
 
-    ax.grid(color="#d9d9d9", linewidth=0.6, alpha=0.6)
+    # ax.grid(color="#d9d9d9", linewidth=0.6, alpha=0.6)
     ax.set_axisbelow(True)
     ax.spines[["top", "right"]].set_visible(False)
     ax.legend(
         handles=list(legend_handles.values()),
         title="Subtype",
-        fontsize=7,
-        title_fontsize=8,
+        fontsize=12,
+        title_fontsize=13,
+        markerscale=0.8,
+        frameon=False,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.16),
+        ncol=min(max(1, len(legend_handles)), 6),
+        borderaxespad=0,
+        labelspacing=0.3,
+        handlelength=1.3,
+        columnspacing=0.8,
+    )
+
+    # Apply the aspect after all artists and the legend have been added so
+    # the final axes layout uses the requested X/Z data-unit scale.
+    if equal_xz:
+        ax.set_aspect(1.0, adjustable="box")
+        fig.canvas.draw()
+    else:
+        ax.set_aspect(1.6, adjustable="box")
+
+    return fig, ax
+
+
+def plot_single_cell_xz_scaled(
+    cell_ids,
+    config,
+    merged_df,
+    color_dict,
+    figsize=None,
+    x_spacing=50,
+    equal_xz=False,
+):
+    """Show full skeletons side by side in X-Z view, colored by subtype."""
+    from matplotlib.collections import LineCollection
+    from matplotlib.lines import Line2D
+
+    if isinstance(cell_ids, (str, bytes)) or np.isscalar(cell_ids):
+        cell_ids = [cell_ids]
+    else:
+        cell_ids = list(cell_ids)
+
+    if not cell_ids:
+        raise ValueError("cell_ids must contain at least one cell ID")
+
+    id_column = "cell_id" if "cell_id" in merged_df.columns else "cell"
+    required_columns = {id_column, "celltype_final", "soma_z"}
+    missing = required_columns.difference(merged_df.columns)
+    if missing:
+        raise ValueError(f"merged_df is missing columns: {sorted(missing)}")
+
+    celltype_by_id = dict(zip(
+        merged_df[id_column].astype(str),
+        merged_df["celltype_final"],
+    ))
+    soma_z_by_id = dict(zip(
+        merged_df[id_column].astype(str),
+        pd.to_numeric(merged_df["soma_z"], errors="coerce"),
+    ))
+
+    if figsize is None:
+        figsize = (max(12, 3.0 * len(cell_ids)), 4.5)
+
+    fig, ax = plt.subplots(figsize=figsize, layout="constrained")
+    fig.patch.set_facecolor("white")
+    ax.set_facecolor("#fbfbfb")
+    legend_handles = {}
+
+    for cell_index, cell_id in enumerate(cell_ids):
+        cell_id = str(cell_id)
+        cell = get_full_skeleton_by_cell_id(cell_id, config)
+        features = cell["features"]
+        neighbors = cell["neighbors"]
+
+        celltype = celltype_by_id.get(cell_id)
+        if celltype is None or pd.isna(celltype):
+            celltype = "Unknown subtype"
+
+        soma_z = soma_z_by_id.get(cell_id)
+        if soma_z is None or pd.isna(soma_z):
+            raise ValueError(f"Cell {cell_id} has no valid soma_z in merged_df")
+
+        color = color_dict.get(celltype, "#777777")
+        if celltype not in legend_handles:
+            legend_handles[celltype] = Line2D(
+                [], [], color=color, linewidth=2, label=str(celltype)
+            )
+
+        valid = np.isfinite(features[:, [0, 2]]).all(axis=1)
+        valid_indices = np.flatnonzero(valid)
+        xz = features[valid][:, [0, 2]]
+        xz[:, 0] += cell_index * x_spacing
+        xz[:, 1] += soma_z
+
+        index_map = {
+            int(old): new for new, old in enumerate(valid_indices)
+        }
+        segments = []
+        for node, adjacent in neighbors.items():
+            if node not in index_map:
+                continue
+            for neighbor in adjacent:
+                if neighbor > node and neighbor in index_map:
+                    segments.append([
+                        xz[index_map[node]],
+                        xz[index_map[neighbor]],
+                    ])
+
+        ax.add_collection(LineCollection(
+            segments, colors=[color], linewidths=0.7, alpha=0.85
+        ))
+        ax.scatter(xz[:, 0], xz[:, 1], color=color, s=1.5, alpha=0.55)
+
+    ax.set_xlabel(f"X coordinate", fontsize=12)
+    ax.set_ylabel("Absolute Z coordinate", fontsize=12)
+    ax.set_title("Cell skeleton in X-Z view", fontsize=14)
+
+    # ax.grid(color="#d9d9d9", linewidth=0.6, alpha=0.6)
+    ax.set_axisbelow(True)
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.legend(
+        handles=list(legend_handles.values()),
+        title="Subtype",
+        fontsize=12,
+        title_fontsize=13,
         markerscale=0.8,
         frameon=False,
         loc="upper center",

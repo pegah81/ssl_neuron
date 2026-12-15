@@ -143,6 +143,111 @@ def remove_axon(neighbors, features, soma_id):
 
 
 
+def extract_latents_local(config, ckpt=None):
+
+    device = torch.device('cpu')
+
+    cell_meta = pd.read_csv(
+        os.path.join(config['data']['path'], 'cell_meta.csv')
+    )
+    cell_meta['cell_id'] = cell_meta['cell_id'].astype(str)
+
+    model = create_model(config)
+
+    if ckpt:
+        state_dict = torch.load(
+            os.path.join(config['trainer']['ckpt_dir'], ckpt),
+            map_location=device
+        )
+    else:
+        state_dict = torch.load(
+            os.path.join(
+                config['trainer']['ckpt_dir'],
+                f"{config['trainer']['trial']}.pt"
+            ),
+            map_location=device
+        )
+
+    model.load_state_dict(state_dict)
+
+    model.eval()
+    model.to(device)
+
+    dset = GraphDataset(config, mode='all')
+
+    latents = np.zeros((dset.num_samples, config['model']['dim']))
+
+    cell_meta['latent'] = pd.Series(
+        [None] * len(cell_meta),
+        index=cell_meta.index,
+        dtype=object
+    )
+
+    for i in tqdm(range(dset.num_samples)):
+
+        feat, adj, cell_id = dset.__getsingleitem__(i)
+        cell_id = str(cell_id)
+
+        adj = adj.float().to(device).unsqueeze(0)
+
+        lapl = compute_eig_lapl_torch_batch(
+            adj,
+            pos_enc_dim=config['model']['pos_dim']
+        ).float().to(device)
+
+        feat = torch.from_numpy(feat).float().to(device).unsqueeze(0)
+
+        with torch.no_grad():
+            embedding = model.student_encoder.forward(
+                feat, adj, lapl
+            )[0]
+
+            embedding = embedding.cpu().numpy().squeeze()
+
+        latents[i] = embedding
+
+        mask = cell_meta['cell_id'] == cell_id
+
+        for idx in cell_meta.index[mask]:
+            cell_meta.at[idx, 'latent'] = embedding
+
+    print("\nEmbedding extraction complete!")
+    print("Latents matrix shape:", latents.shape)
+    print("Rows with embeddings:", cell_meta['latent'].notna().sum())
+
+    data_dir = config['data']['path']
+
+    train_ids = np.load(
+        os.path.join(data_dir, 'train_ids.npy')
+    ).astype(str)
+
+    val_ids = np.load(
+        os.path.join(data_dir, 'val_ids.npy')
+    ).astype(str)
+
+    test_ids = np.load(
+        os.path.join(data_dir, 'test_ids.npy')
+    ).astype(str)
+
+    split_map = {
+        **dict.fromkeys(train_ids, 'train'),
+        **dict.fromkeys(val_ids, 'val'),
+        **dict.fromkeys(test_ids, 'test')
+    }
+
+    cell_meta['split'] = cell_meta['cell_id'].astype(str).map(split_map)
+
+    cell_meta.to_csv(
+        os.path.join(
+            config['trainer']['latents_dir'],
+            f"{config['trainer']['trial']}.csv"
+        ),
+        index=False
+    )
+
+    return cell_meta
+
+
 def extract_latents(config, ckpt=None):
 
     cell_meta = pd.read_csv(os.path.join(config['data']['path'], 'cell_meta.csv'))
